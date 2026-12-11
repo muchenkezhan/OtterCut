@@ -1,9 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::SystemTime;
 
 use eframe::egui;
 use takeseam::PRODUCT_NAME;
@@ -26,8 +24,6 @@ pub(super) struct Library {
     directory: PathBuf,
     pub paths: Vec<PathBuf>,
     pub selected: Option<usize>,
-    preserve_empty_selection: bool,
-    dismissed: HashSet<PathBuf>,
     info: HashMap<PathBuf, Result<MediaInfo, String>>,
     pending: HashSet<PathBuf>,
     probe: Option<Probe>,
@@ -62,18 +58,14 @@ impl Library {
                 results: outgoing,
             })
         });
-        let mut library = Self {
+        Self {
             directory,
             paths: Vec::new(),
             selected: None,
-            preserve_empty_selection: false,
-            dismissed: HashSet::new(),
             info: HashMap::new(),
             pending: HashSet::new(),
             probe,
-        };
-        library.refresh_recordings();
-        library
+        }
     }
 
     pub(super) fn directory(&self) -> &Path {
@@ -86,9 +78,9 @@ impl Library {
             .map(PathBuf::as_path)
     }
 
-    pub(super) fn clear_selection(&mut self) {
+    pub(super) fn clear(&mut self) {
+        self.paths.clear();
         self.selected = None;
-        self.preserve_empty_selection = true;
     }
 
     pub(super) fn info(&self, path: &Path) -> Option<MediaInfo> {
@@ -106,10 +98,6 @@ impl Library {
     }
 
     pub(super) fn insert(&mut self, path: PathBuf, select: bool) {
-        self.dismissed.remove(&path);
-        if select {
-            self.preserve_empty_selection = false;
-        }
         let index = match self.paths.iter().position(|existing| *existing == path) {
             Some(index) => index,
             None => {
@@ -118,7 +106,7 @@ impl Library {
                 index
             }
         };
-        if select || (self.selected.is_none() && !self.preserve_empty_selection) {
+        if select || self.selected.is_none() {
             self.selected = Some(index);
         }
     }
@@ -127,7 +115,7 @@ impl Library {
         let Some(index) = self.paths.iter().position(|existing| existing == path) else {
             return false;
         };
-        self.dismissed.insert(self.paths.remove(index));
+        self.paths.remove(index);
         self.selected = if self.paths.is_empty() {
             None
         } else {
@@ -137,41 +125,6 @@ impl Library {
             })
         };
         true
-    }
-
-    pub(super) fn refresh_recordings(&mut self) {
-        let keep_unselected = self.selected.is_none() && self.preserve_empty_selection;
-        let Ok(files) = fs::read_dir(&self.directory) else {
-            return;
-        };
-        let recording_prefix = format!("{PRODUCT_NAME}-");
-        let mut recordings: Vec<_> = files
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if !name.ends_with(".mp4")
-                    || !(name.starts_with(recording_prefix.as_str())
-                        || name.starts_with("TakeSeam-"))
-                {
-                    return None;
-                }
-                let metadata = entry.metadata().ok()?;
-                metadata.is_file().then_some((
-                    metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    entry.path(),
-                ))
-            })
-            .collect();
-        recordings.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
-        for (_, path) in recordings {
-            if !self.dismissed.contains(&path) {
-                self.insert(path, false);
-            }
-        }
-        if keep_unselected {
-            self.selected = None;
-        }
     }
 
     pub(super) fn poll(&mut self) {
@@ -229,62 +182,6 @@ pub(super) fn filename(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn dismissed_recordings_stay_hidden_until_reimported() {
-        let directory = tempfile::tempdir().unwrap();
-        let recorded = directory.path().join(format!("{PRODUCT_NAME}-001.mp4"));
-        fs::write(&recorded, b"recording").unwrap();
-        let ctx = egui::Context::default();
-        let mut library = Library::new(directory.path().to_owned(), None, &ctx);
-
-        assert_eq!(library.selected_path(), Some(recorded.as_path()));
-        assert!(library.remove(&recorded));
-        assert!(library.paths.is_empty());
-        assert_eq!(library.selected_path(), None);
-        assert_eq!(fs::read(&recorded).unwrap().as_slice(), b"recording");
-
-        library.refresh_recordings();
-        assert!(library.paths.is_empty());
-
-        library.insert(recorded.clone(), true);
-        library.refresh_recordings();
-        assert_eq!(library.paths.as_slice(), std::slice::from_ref(&recorded));
-        assert_eq!(library.selected_path(), Some(recorded.as_path()));
-    }
-
-    #[test]
-    fn refresh_keeps_an_explicitly_empty_selection() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join(format!("{PRODUCT_NAME}-001.mp4"));
-        let second = directory.path().join(format!("{PRODUCT_NAME}-002.mp4"));
-        fs::write(&first, b"first").unwrap();
-        let ctx = egui::Context::default();
-        let mut library = Library::new(directory.path().to_owned(), None, &ctx);
-
-        assert_eq!(library.selected_path(), Some(first.as_path()));
-        library.clear_selection();
-        fs::write(&second, b"second").unwrap();
-        library.refresh_recordings();
-
-        assert_eq!(library.paths.len(), 2);
-        assert_eq!(library.selected_path(), None);
-    }
-
-    #[test]
-    fn refresh_does_not_select_new_recordings_after_a_blank_project_starts_empty() {
-        let directory = tempfile::tempdir().unwrap();
-        let ctx = egui::Context::default();
-        let mut library = Library::new(directory.path().to_owned(), None, &ctx);
-        library.clear_selection();
-        let recorded = directory.path().join(format!("{PRODUCT_NAME}-new.mp4"));
-        fs::write(&recorded, b"recording").unwrap();
-
-        library.refresh_recordings();
-
-        assert_eq!(library.paths.as_slice(), std::slice::from_ref(&recorded));
-        assert_eq!(library.selected_path(), None);
-    }
 
     #[test]
     fn removing_material_keeps_metadata_and_maintains_selection() {

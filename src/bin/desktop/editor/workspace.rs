@@ -20,7 +20,7 @@ use super::canvas_format::CanvasFormat;
 use super::cursor_effect::{CursorEffect, CursorTelemetry, timeline_time_for_sample};
 use super::cursor_inspector;
 use super::dock_model::{DockState, Pane};
-use super::export::{ExportJob, ExportQuality, ExportResolution, ExportSettings};
+use super::export::{ExportFormat, ExportJob, ExportQuality, ExportResolution, ExportSettings};
 use super::feature_panel::{self, FeatureTab};
 use super::file_menu::{self, FileAction};
 use super::inspector_details;
@@ -63,6 +63,7 @@ mod project_lifecycle_tests;
 
 pub(super) struct Workspace {
     logo: egui::TextureHandle,
+    home_action_gradient: egui::TextureHandle,
     docking: Option<DockState>,
     tools: Option<MediaTools>,
     tools_error: Option<String>,
@@ -100,7 +101,6 @@ pub(super) struct Workspace {
     export_settings: Option<ExportSettings>,
     notice: Option<Notice>,
     media_error: Option<String>,
-    focused: bool,
     closing_after_export: bool,
     home: bool,
     speech_job: Option<SpeechJob>,
@@ -140,8 +140,24 @@ impl Workspace {
         let thumbnails = Thumbnails::new(tools.clone(), ctx);
         let preview_thumbnails = Thumbnails::preview(tools.clone(), ctx);
         let proxy_cache = ProxyCache::new(tools.clone(), ctx, library.directory());
+        let gradient_left = egui::Color32::from_rgb(47, 107, 223);
+        let gradient_right = egui::Color32::from_rgb(117, 69, 205);
+        let home_action_gradient = ctx.load_texture(
+            "home-action-gradient",
+            egui::ColorImage::new(
+                [2, 2],
+                vec![
+                    gradient_left,
+                    gradient_right,
+                    gradient_left.gamma_multiply(0.82),
+                    gradient_right.gamma_multiply(0.82),
+                ],
+            ),
+            egui::TextureOptions::LINEAR,
+        );
         Self {
             logo,
+            home_action_gradient,
             docking: Some(if cfg!(test) {
                 DockState::default()
             } else {
@@ -183,7 +199,6 @@ impl Workspace {
             export_settings: None,
             notice: None,
             media_error: None,
-            focused: false,
             closing_after_export: false,
             home: !cfg!(test),
             speech_job: None,
@@ -476,6 +491,9 @@ impl Workspace {
     fn open_project_path(&mut self, ctx: &egui::Context, path: PathBuf) {
         match project::load_with_cursor(&path) {
             Ok((timeline, position, canvas_format, background, cursor_effect, markers)) => {
+                self.library.clear();
+                self.material_info = None;
+                self.material_drag.hide(ctx);
                 for clip in timeline.all_clips().filter(|clip| clip.text.is_none()) {
                     self.library.insert(clip.path.clone(), false);
                 }
@@ -707,6 +725,38 @@ impl Workspace {
                                     .corner_radius(8)
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
+                                        let mut format = settings.format;
+                                        let format_label = |format| match format {
+                                            ExportFormat::Mp4 => key::EXPORT_MP4,
+                                            ExportFormat::Mov => key::EXPORT_MOV,
+                                            ExportFormat::Mkv => key::EXPORT_MKV,
+                                            ExportFormat::Webm => key::EXPORT_WEBM,
+                                            ExportFormat::Gif => key::EXPORT_GIF,
+                                            ExportFormat::Mp3 => key::EXPORT_MP3,
+                                            ExportFormat::Wav => key::EXPORT_WAV,
+                                        };
+                                        ui.horizontal(|ui| {
+                                            let label = ui.label(
+                                                RichText::new(locale.text(key::EXPORT_FORMAT))
+                                                    .size(11.0)
+                                                    .color(colors.muted),
+                                            );
+                                            egui::ComboBox::from_id_salt("export-format")
+                                                .width(190.0)
+                                                .selected_text(locale.text(format_label(format)))
+                                                .show_ui(ui, |ui| {
+                                                    for option in ExportFormat::ALL {
+                                                        ui.selectable_value(
+                                                            &mut format,
+                                                            option,
+                                                            locale.text(format_label(option)),
+                                                        );
+                                                    }
+                                                })
+                                                .response
+                                                .labelled_by(label.id);
+                                        });
+                                        settings.set_format(format);
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(locale.text(key::EXPORT_TITLE))
@@ -736,7 +786,11 @@ impl Workspace {
                                                         format!("{}-剪辑", PRODUCT_NAME);
                                                 }
                                                 settings.output_text = output_directory
-                                                    .join(format!("{}.mp4", settings.title.trim()))
+                                                    .join(format!(
+                                                        "{}.{}",
+                                                        settings.title.trim(),
+                                                        settings.format.extension(),
+                                                    ))
                                                     .to_string_lossy()
                                                     .into_owned();
                                             }
@@ -767,197 +821,219 @@ impl Workspace {
                                         });
                                     });
 
-                                section(ui, "视频");
-                                egui::Frame::new()
-                                    .fill(colors.field)
-                                    .stroke(egui::Stroke::new(1.0, colors.border))
-                                    .corner_radius(8)
-                                    .inner_margin(egui::Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        egui::Grid::new("export-video-grid")
-                                            .num_columns(2)
-                                            .spacing(egui::vec2(14.0, 8.0))
-                                            .show(ui, |ui| {
-                                                field_label(ui, locale.text(key::EXPORT_FORMAT));
-                                                ui.add_sized(
-                                                    egui::vec2(190.0, 28.0),
-                                                    egui::Button::new(locale.text(key::EXPORT_MP4)),
-                                                );
-                                                ui.end_row();
-
-                                                field_label(ui, "FPS");
-                                                ui.add_sized(
-                                                    egui::vec2(190.0, 28.0),
-                                                    egui::Button::new(format!(
-                                                        "{} fps",
-                                                        settings.fps
-                                                    )),
-                                                );
-                                                ui.end_row();
-
-                                                field_label(
-                                                    ui,
-                                                    locale.text(key::EXPORT_RESOLUTION),
-                                                );
-                                                egui::ComboBox::from_id_salt("export-resolution")
-                                                    .width(190.0)
-                                                    .selected_text(match settings.resolution {
-                                                        ExportResolution::Canvas => locale
-                                                            .text(key::EXPORT_RESOLUTION_CANVAS),
-                                                        ExportResolution::Hd => {
-                                                            locale.text(key::EXPORT_RESOLUTION_720)
-                                                        }
-                                                        ExportResolution::FullHd => {
-                                                            locale.text(key::EXPORT_RESOLUTION_1080)
-                                                        }
-                                                        ExportResolution::UltraHd => {
-                                                            locale.text(key::EXPORT_RESOLUTION_4K)
-                                                        }
-                                                    })
-                                                    .show_ui(ui, |ui| {
-                                                        ui.selectable_value(
-                                                            &mut settings.resolution,
-                                                            ExportResolution::Canvas,
-                                                            locale.text(
-                                                                key::EXPORT_RESOLUTION_CANVAS,
-                                                            ),
-                                                        );
-                                                        ui.selectable_value(
-                                                            &mut settings.resolution,
-                                                            ExportResolution::Hd,
-                                                            locale.text(key::EXPORT_RESOLUTION_720),
-                                                        );
-                                                        ui.selectable_value(
-                                                            &mut settings.resolution,
-                                                            ExportResolution::FullHd,
-                                                            locale
-                                                                .text(key::EXPORT_RESOLUTION_1080),
-                                                        );
-                                                        ui.selectable_value(
-                                                            &mut settings.resolution,
-                                                            ExportResolution::UltraHd,
-                                                            locale.text(key::EXPORT_RESOLUTION_4K),
-                                                        );
-                                                    });
-                                                ui.end_row();
-
-                                                field_label(ui, locale.text(key::EXPORT_QUALITY));
-                                                egui::ComboBox::from_id_salt("export-quality")
-                                                    .width(190.0)
-                                                    .selected_text(match settings.quality {
-                                                        ExportQuality::High => {
-                                                            locale.text(key::EXPORT_QUALITY_HIGH)
-                                                        }
-                                                        ExportQuality::Standard => locale
-                                                            .text(key::EXPORT_QUALITY_STANDARD),
-                                                        ExportQuality::Small => {
-                                                            locale.text(key::EXPORT_QUALITY_SMALL)
-                                                        }
-                                                    })
-                                                    .show_ui(ui, |ui| {
-                                                        ui.selectable_value(
-                                                            &mut settings.quality,
-                                                            ExportQuality::High,
-                                                            locale.text(key::EXPORT_QUALITY_HIGH),
-                                                        );
-                                                        ui.selectable_value(
-                                                            &mut settings.quality,
-                                                            ExportQuality::Standard,
-                                                            locale
-                                                                .text(key::EXPORT_QUALITY_STANDARD),
-                                                        );
-                                                        ui.selectable_value(
-                                                            &mut settings.quality,
-                                                            ExportQuality::Small,
-                                                            locale.text(key::EXPORT_QUALITY_SMALL),
-                                                        );
-                                                    });
-                                                ui.end_row();
-
-                                                field_label(ui, locale.text(key::EXPORT_ENCODER));
-                                                ui.add_enabled(
-                                                    false,
-                                                    egui::Button::new(
-                                                        locale.text(key::EXPORT_AUTO),
-                                                    ),
-                                                );
-                                                ui.end_row();
-                                            });
-                                    });
-
-                                section(ui, "音频与背景");
-                                egui::Frame::new()
-                                    .fill(colors.field)
-                                    .stroke(egui::Stroke::new(1.0, colors.border))
-                                    .corner_radius(8)
-                                    .inner_margin(egui::Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.checkbox(
-                                                &mut settings.audio,
-                                                locale.text(key::EXPORT_AUDIO),
-                                            );
-                                            ui.add_enabled_ui(settings.audio, |ui| {
-                                                ui.label(
-                                                    RichText::new(
-                                                        locale.text(key::EXPORT_AUDIO_BITRATE),
-                                                    )
-                                                    .size(11.0)
-                                                    .color(colors.muted),
-                                                );
-                                                egui::ComboBox::from_id_salt(
-                                                    "export-audio-bitrate",
-                                                )
-                                                .width(120.0)
-                                                .selected_text(format!(
-                                                    "{} kbps",
-                                                    settings.audio_bitrate
-                                                ))
-                                                .show_ui(ui, |ui| {
-                                                    for bitrate in [128, 192, 256] {
-                                                        ui.selectable_value(
-                                                            &mut settings.audio_bitrate,
-                                                            bitrate,
-                                                            format!("{bitrate} kbps"),
+                                let audio_only = settings.format.audio_only();
+                                if !audio_only {
+                                    section(ui, "视频");
+                                    egui::Frame::new()
+                                        .fill(colors.field)
+                                        .stroke(egui::Stroke::new(1.0, colors.border))
+                                        .corner_radius(8)
+                                        .inner_margin(egui::Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            egui::Grid::new("export-video-grid")
+                                                .num_columns(2)
+                                                .spacing(egui::vec2(14.0, 8.0))
+                                                .show(ui, |ui| {
+                                                    field_label(ui, "FPS");
+                                                    let frame_rate = format!("{} fps", settings.fps);
+                                                    if settings.format == ExportFormat::Gif {
+                                                        egui::ComboBox::from_id_salt("export-gif-fps")
+                                                            .width(190.0)
+                                                            .selected_text(frame_rate)
+                                                            .show_ui(ui, |ui| {
+                                                                for fps in [10, 15, 20, 25, 30] {
+                                                                    ui.selectable_value(
+                                                                        &mut settings.fps,
+                                                                        fps,
+                                                                        format!("{fps} fps"),
+                                                                    );
+                                                                }
+                                                            });
+                                                    } else {
+                                                        ui.add_sized(
+                                                            egui::vec2(190.0, 28.0),
+                                                            egui::Button::new(frame_rate),
                                                         );
                                                     }
+                                                    ui.end_row();
+
+                                                    field_label(
+                                                        ui,
+                                                        locale.text(key::EXPORT_RESOLUTION),
+                                                    );
+                                                    egui::ComboBox::from_id_salt("export-resolution")
+                                                        .width(190.0)
+                                                        .selected_text(match settings.resolution {
+                                                            ExportResolution::Canvas => locale
+                                                                .text(key::EXPORT_RESOLUTION_CANVAS),
+                                                            ExportResolution::Hd => {
+                                                                locale.text(key::EXPORT_RESOLUTION_720)
+                                                            }
+                                                            ExportResolution::FullHd => {
+                                                                locale.text(key::EXPORT_RESOLUTION_1080)
+                                                            }
+                                                            ExportResolution::UltraHd => {
+                                                                locale.text(key::EXPORT_RESOLUTION_4K)
+                                                            }
+                                                        })
+                                                        .show_ui(ui, |ui| {
+                                                            ui.selectable_value(
+                                                                &mut settings.resolution,
+                                                                ExportResolution::Canvas,
+                                                                locale.text(
+                                                                    key::EXPORT_RESOLUTION_CANVAS,
+                                                                ),
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut settings.resolution,
+                                                                ExportResolution::Hd,
+                                                                locale.text(key::EXPORT_RESOLUTION_720),
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut settings.resolution,
+                                                                ExportResolution::FullHd,
+                                                                locale
+                                                                    .text(key::EXPORT_RESOLUTION_1080),
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut settings.resolution,
+                                                                ExportResolution::UltraHd,
+                                                                locale.text(key::EXPORT_RESOLUTION_4K),
+                                                            );
+                                                        });
+                                                    ui.end_row();
+
+                                                    field_label(ui, locale.text(key::EXPORT_QUALITY));
+                                                    egui::ComboBox::from_id_salt("export-quality")
+                                                        .width(190.0)
+                                                        .selected_text(match settings.quality {
+                                                            ExportQuality::High => {
+                                                                locale.text(key::EXPORT_QUALITY_HIGH)
+                                                            }
+                                                            ExportQuality::Standard => locale
+                                                                .text(key::EXPORT_QUALITY_STANDARD),
+                                                            ExportQuality::Small => {
+                                                                locale.text(key::EXPORT_QUALITY_SMALL)
+                                                            }
+                                                        })
+                                                        .show_ui(ui, |ui| {
+                                                            ui.selectable_value(
+                                                                &mut settings.quality,
+                                                                ExportQuality::High,
+                                                                locale.text(key::EXPORT_QUALITY_HIGH),
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut settings.quality,
+                                                                ExportQuality::Standard,
+                                                                locale
+                                                                    .text(key::EXPORT_QUALITY_STANDARD),
+                                                            );
+                                                            ui.selectable_value(
+                                                                &mut settings.quality,
+                                                                ExportQuality::Small,
+                                                                locale.text(key::EXPORT_QUALITY_SMALL),
+                                                            );
+                                                        });
+                                                    ui.end_row();
+
+                                                    if settings.format.uses_h264() {
+                                                        field_label(ui, locale.text(key::EXPORT_ENCODER));
+                                                        ui.add_enabled(
+                                                            false,
+                                                            egui::Button::new(
+                                                                locale.text(key::EXPORT_AUTO),
+                                                            ),
+                                                        );
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                        });
+                                }
+
+                                section(ui, if audio_only { locale.text(key::AUDIO) } else { "音频与背景" });
+                                egui::Frame::new()
+                                    .fill(colors.field)
+                                    .stroke(egui::Stroke::new(1.0, colors.border))
+                                    .corner_radius(8)
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        if settings.format == ExportFormat::Gif {
+                                            field_label(ui, locale.text(key::EXPORT_GIF_SILENT));
+                                        } else if settings.format == ExportFormat::Wav {
+                                            field_label(ui, "PCM · 48 kHz · 16-bit");
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                if !audio_only {
+                                                    ui.checkbox(
+                                                        &mut settings.audio,
+                                                        locale.text(key::EXPORT_AUDIO),
+                                                    );
+                                                }
+                                                ui.add_enabled_ui(audio_only || settings.audio, |ui| {
+                                                    ui.label(
+                                                        RichText::new(
+                                                            locale.text(key::EXPORT_AUDIO_BITRATE),
+                                                        )
+                                                        .size(11.0)
+                                                        .color(colors.muted),
+                                                    );
+                                                    egui::ComboBox::from_id_salt(
+                                                        "export-audio-bitrate",
+                                                    )
+                                                    .width(120.0)
+                                                    .selected_text(format!(
+                                                        "{} kbps",
+                                                        settings.audio_bitrate
+                                                    ))
+                                                    .show_ui(ui, |ui| {
+                                                        for bitrate in [128, 192, 256] {
+                                                            ui.selectable_value(
+                                                                &mut settings.audio_bitrate,
+                                                                bitrate,
+                                                                format!("{bitrate} kbps"),
+                                                            );
+                                                        }
+                                                    });
                                                 });
                                             });
-                                        });
-                                        ui.checkbox(
-                                            &mut settings.include_background,
-                                            locale.text(key::EXPORT_BACKGROUND),
-                                        );
-                                        ui.checkbox(
-                                            &mut settings.include_subtitles,
-                                            locale.text(key::EXPORT_SUBTITLES),
-                                        );
+                                        }
+                                        if !audio_only {
+                                            ui.checkbox(
+                                                &mut settings.include_background,
+                                                locale.text(key::EXPORT_BACKGROUND),
+                                            );
+                                            ui.checkbox(
+                                                &mut settings.include_subtitles,
+                                                locale.text(key::EXPORT_SUBTITLES),
+                                            );
+                                        }
                                     });
                             });
                         ui.separator();
                         ui.horizontal(|ui| {
                             let duration = layout::time(self.duration());
-                            let video_mbps = match settings.quality {
-                                ExportQuality::High => 12.0,
-                                ExportQuality::Standard => 8.0,
-                                ExportQuality::Small => 5.0,
-                            };
-                            let audio_mbps = if settings.audio {
-                                settings.audio_bitrate as f32 / 1000.0
+                            let summary = if !settings.format.uses_h264() {
+                                locale.format(key::EXPORT_DURATION, &[("duration", &duration)])
                             } else {
-                                0.0
-                            };
-                            let size = self.duration() as f32 / 1_000_000.0
-                                * (video_mbps + audio_mbps)
-                                / 8.0;
-                            ui.label(
-                                RichText::new(locale.format(
+                                let video_mbps = match settings.quality {
+                                    ExportQuality::High => 12.0,
+                                    ExportQuality::Standard => 8.0,
+                                    ExportQuality::Small => 5.0,
+                                };
+                                let audio_mbps = if settings.audio {
+                                    settings.audio_bitrate as f32 / 1000.0
+                                } else {
+                                    0.0
+                                };
+                                let size = self.duration() as f32 / 1_000_000.0
+                                    * (video_mbps + audio_mbps)
+                                    / 8.0;
+                                locale.format(
                                     key::EXPORT_ESTIMATE,
                                     &[("duration", &duration), ("size", &format!("{size:.1} MB"))],
-                                ))
-                                .size(10.0)
-                                .color(colors.muted),
-                            );
+                                )
+                            };
+                            ui.label(RichText::new(summary).size(10.0).color(colors.muted));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -1995,7 +2071,7 @@ impl Workspace {
                 let button_width = ((ui.available_width() - button_gap) * 0.5).max(0.0);
                 let button_size = vec2(button_width, 54.0);
                 ui.horizontal(|ui| {
-                    if Self::gradient_action_button(ui, button_size, "创建项目", "从空白时间线开始") {
+                    if self.gradient_action_button(ui, button_size, "创建项目", "从空白时间线开始") {
                         self.new_project(ui.ctx());
                     }
                     if Self::plain_action_button(
@@ -2178,26 +2254,23 @@ impl Workspace {
     }
 
     fn gradient_action_button(
+        &self,
         ui: &mut egui::Ui,
         size: egui::Vec2,
         label: &str,
         hint: &str,
     ) -> bool {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-        let left = egui::Color32::from_rgb(47, 107, 223);
-        let right = egui::Color32::from_rgb(117, 69, 205);
-        let mut mesh = egui::Mesh::default();
-        let first = mesh.vertices.len() as u32;
-        mesh.colored_vertex(rect.left_top(), left);
-        mesh.colored_vertex(rect.right_top(), right);
-        mesh.colored_vertex(rect.right_bottom(), right.gamma_multiply(0.82));
-        mesh.colored_vertex(rect.left_bottom(), left.gamma_multiply(0.82));
-        mesh.add_triangle(first, first + 1, first + 2);
-        mesh.add_triangle(first, first + 2, first + 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
+        let radius = 12.0;
+        // Map the centers of the four texels to the bounds for linear interpolation.
+        let uv = egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75));
+        ui.painter().add(
+            egui::epaint::RectShape::filled(rect, radius, egui::Color32::WHITE)
+                .with_texture(self.home_action_gradient.id(), uv),
+        );
         ui.painter().rect_stroke(
             rect,
-            12.0,
+            radius,
             egui::Stroke::new(1.0, egui::Color32::from_white_alpha(48)),
             egui::StrokeKind::Inside,
         );
@@ -2392,7 +2465,8 @@ impl Workspace {
         self.timeline = Timeline::from_tracks(Vec::new()).expect("empty timeline is valid");
         self.timeline_view = TimelineView::with_media(self.tools.clone(), ctx);
         self.cursor_marker_cache = CursorMarkerCache::default();
-        self.library.clear_selection();
+        self.library.clear();
+        self.material_drag.hide(ctx);
         self.selected_clip = None;
         self.position = 0;
         self.cursor_effect = CursorEffect::default_for(1);
@@ -2568,11 +2642,6 @@ impl eframe::App for Workspace {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         ui_theme::sync(ctx);
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
-        if focused && !self.focused {
-            self.library.refresh_recordings();
-        }
-        self.focused = focused;
         self.library.poll();
         self.proxy_cache.poll();
         self.prepare_current_proxy();

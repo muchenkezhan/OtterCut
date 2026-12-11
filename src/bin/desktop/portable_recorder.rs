@@ -20,15 +20,13 @@ use takeseam::platform::{self, RecordingRequest, SavedRecording};
 #[cfg(target_os = "macos")]
 use takeseam::platform::{CameraPreviewCommand, CameraPreviewShape};
 
-#[cfg(target_os = "macos")]
-use crate::open;
 use crate::ui_icons::{self, ButtonStyle, Icon};
-use crate::{APP_LOGO, load_logo, ui_theme};
+use crate::{APP_LOGO, load_logo, open, recording_directory, ui_theme};
 
 #[cfg(target_os = "macos")]
-const BAR_WIDTH: f32 = 432.0;
+const BAR_WIDTH: f32 = 468.0;
 #[cfg(target_os = "linux")]
-const BAR_WIDTH: f32 = 396.0;
+const BAR_WIDTH: f32 = 432.0;
 const BAR_HEIGHT: f32 = 58.0;
 const STATUS_HEIGHT: f32 = 38.0;
 #[cfg(target_os = "macos")]
@@ -69,7 +67,7 @@ pub fn launch() -> eframe::Result {
             Locale::initialize_context(ctx);
             let recorder = Recorder {
                 mark: load_logo(ctx, &mark),
-                folder: initial_folder(),
+                folder: recording_directory::saved().unwrap_or_else(initial_folder),
                 microphone: false,
                 #[cfg(target_os = "macos")]
                 microphone_device: None,
@@ -660,6 +658,7 @@ impl Recorder {
         {
             self.notice(format!("{error:#}"), true);
         }
+        self.recording_folder_button(ui, locale);
         if ui_icons::icon_button(
             ui,
             Icon::Settings,
@@ -960,24 +959,11 @@ impl Recorder {
                 vec2((ui.available_width() - 105.0).max(20.0), 24.0),
                 egui::TextEdit::singleline(&mut folder).interactive(false),
             );
-            if ui_icons::icon_button(
-                ui,
-                Icon::FolderOpen,
-                "打开保存目录",
-                true,
-                ButtonStyle::Quiet,
-            )
-            .clicked()
-                && let Err(error) = open(&self.folder)
+            self.recording_folder_button(ui, locale);
+            if ui.button(locale.text(key::SOURCE_CHANGE_FOLDER)).clicked()
+                && let Err(error) = recording_directory::choose(&mut self.folder, locale)
             {
                 self.notice(format!("{error:#}"), true);
-            }
-            if ui.button(locale.text(key::SOURCE_CHANGE_FOLDER)).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .set_directory(&self.folder)
-                    .pick_folder()
-            {
-                self.folder = path;
             }
         });
     }
@@ -1039,6 +1025,11 @@ impl Recorder {
                 });
             });
         });
+        ui.separator();
+        if let Err(error) = recording_directory::settings(ui, &mut self.folder, self.job.is_none()) {
+            self.notice(format!("{error:#}"), true);
+        }
+        ui.separator();
         if self.device_scan.is_some() {
             ui.label(RichText::new(locale.text(key::DEVICE_READING)).color(colors.muted));
         }
@@ -1273,6 +1264,21 @@ impl Recorder {
         });
     }
 
+    fn recording_folder_button(&mut self, ui: &mut egui::Ui, locale: Locale) {
+        if ui_icons::icon_button(
+            ui,
+            Icon::FolderOpen,
+            locale.text(key::SOURCE_OPEN_FOLDER),
+            true,
+            ButtonStyle::Quiet,
+        )
+        .clicked()
+            && let Err(error) = open(&self.folder)
+        {
+            self.notice(format!("{error:#}"), true);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let capture_active = self.job.is_some();
@@ -1291,18 +1297,16 @@ impl Recorder {
         ui.add(egui::Image::new((self.mark.id(), vec2(25.0, 25.0))));
         if ui_icons::icon_button(
             ui,
-            Icon::FolderOpen,
+            Icon::More,
             "更改录像保存目录",
             !capture_active,
             ButtonStyle::Quiet,
         )
         .on_hover_text(self.folder.display().to_string())
         .clicked()
-            && let Some(folder) = rfd::FileDialog::new()
-                .set_directory(&self.folder)
-                .pick_folder()
+            && let Err(error) = recording_directory::choose(&mut self.folder, locale)
         {
-            self.folder = folder;
+            self.notice(format!("{error:#}"), true);
         }
         let microphone_style = if self.microphone {
             ButtonStyle::Selected
@@ -1372,6 +1376,7 @@ impl Recorder {
         {
             self.notice(format!("{error:#}"), true);
         }
+        self.recording_folder_button(ui, locale);
         let theme_icon = if ui.ctx().theme() == egui::Theme::Dark {
             Icon::Sun
         } else {
@@ -1450,7 +1455,7 @@ impl eframe::App for Recorder {
         #[cfg(target_os = "macos")]
         let panel_height = match self.panel {
             Some(Panel::Sources) => 165.0,
-            Some(Panel::Devices) => 250.0,
+            Some(Panel::Devices) => 304.0,
             None => 0.0,
         };
         #[cfg(target_os = "linux")]

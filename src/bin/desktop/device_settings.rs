@@ -71,8 +71,8 @@ impl DeviceSettings {
         let colors = ui_theme::palette(ui.ctx());
         let locale = Locale::from_context(ui.ctx());
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        ui.spacing_mut().interact_size.y = 28.0;
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.spacing_mut().interact_size.y = 26.0;
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(locale.text(key::DEVICE_TITLE))
@@ -105,9 +105,8 @@ impl DeviceSettings {
             );
         }
         ui.add_enabled_ui(!busy && self.scan.is_none(), |ui| {
-            self.show_microphone(ui, microphone);
-            ui.separator();
-            self.show_camera(ui);
+            device_section(ui, |ui| self.show_microphone(ui, microphone));
+            device_section(ui, |ui| self.show_camera(ui));
         });
     }
 
@@ -220,16 +219,21 @@ impl DeviceSettings {
 
     fn show_microphone(&mut self, ui: &mut egui::Ui, enabled: &mut bool) {
         let locale = Locale::from_context(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(locale.text(key::DEVICE_MICROPHONE))
-                    .size(12.0)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.checkbox(enabled, locale.text(key::DEVICE_RECORD_MICROPHONE));
-            });
-        });
+        let test_label = if self.meter.is_some() {
+            locale.text(key::DEVICE_TEST_STOP)
+        } else {
+            locale.text(key::DEVICE_TEST_MICROPHONE)
+        };
+        let test_clicked = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new(locale.text(key::DEVICE_MICROPHONE)).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.checkbox(enabled, locale.text(key::DEVICE_RECORD_MICROPHONE));
+                    ui.button(test_label).clicked()
+                })
+                .inner
+            })
+            .inner;
         let mut choice = self.microphone.clone();
         let name =
             self.microphone
@@ -243,7 +247,7 @@ impl DeviceSettings {
                         })
                 });
         ui.horizontal(|ui| {
-            let label = ui.label(locale.text(key::DEVICE_INPUT));
+            let label = device_field_label(ui, locale.text(key::DEVICE_INPUT));
             egui::ComboBox::from_id_salt("recording-microphone")
                 .width(ui.available_width().max(1.0))
                 .truncate()
@@ -264,45 +268,38 @@ impl DeviceSettings {
             self.microphone = choice;
         }
 
-        ui.horizontal(|ui| {
-            let label = if self.meter.is_some() {
-                locale.text(key::DEVICE_TEST_STOP)
-            } else {
-                locale.text(key::DEVICE_TEST_MICROPHONE)
-            };
-            if ui.button(label).clicked() {
-                if self.meter.take().is_none() {
-                    match InputMeter::open(self.microphone_device()) {
-                        Ok(meter) => {
-                            self.meter = Some(meter);
-                            self.meter_error = None;
-                        }
-                        Err(error) => self.meter_error = Some(format!("{error:#}")),
+        if test_clicked {
+            if self.meter.take().is_none() {
+                match InputMeter::open(self.microphone_device()) {
+                    Ok(meter) => {
+                        self.meter = Some(meter);
+                        self.meter_error = None;
                     }
-                }
-                self.meter_level = 0.0;
-            }
-            if let Some(meter) = &mut self.meter {
-                match meter.level() {
-                    Ok(level) => {
-                        self.meter_level = level.max(self.meter_level * 0.65);
-                        ui.ctx().request_repaint_after(Duration::from_millis(40));
-                        ui.add(
-                            egui::ProgressBar::new(self.meter_level)
-                                .desired_width(ui.available_width())
-                                .text(locale.format(
-                                    key::DEVICE_INPUT_LEVEL,
-                                    &[("value", &format!("{:.0}", self.meter_level * 100.0))],
-                                )),
-                        );
-                    }
-                    Err(error) => {
-                        self.meter_error = Some(format!("{error:#}"));
-                        self.meter = None;
-                    }
+                    Err(error) => self.meter_error = Some(format!("{error:#}")),
                 }
             }
-        });
+            self.meter_level = 0.0;
+        }
+        if let Some(meter) = &mut self.meter {
+            match meter.level() {
+                Ok(level) => {
+                    self.meter_level = level.max(self.meter_level * 0.65);
+                    ui.ctx().request_repaint_after(Duration::from_millis(40));
+                    ui.add(
+                        egui::ProgressBar::new(self.meter_level)
+                            .desired_width(ui.available_width())
+                            .text(locale.format(
+                                key::DEVICE_INPUT_LEVEL,
+                                &[("value", &format!("{:.0}", self.meter_level * 100.0))],
+                            )),
+                    );
+                }
+                Err(error) => {
+                    self.meter_error = Some(format!("{error:#}"));
+                    self.meter = None;
+                }
+            }
+        }
         if let Some(error) = self
             .meter_error
             .as_deref()
@@ -316,23 +313,30 @@ impl DeviceSettings {
 
     fn show_camera(&mut self, ui: &mut egui::Ui) {
         let locale = Locale::from_context(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(locale.text(key::DEVICE_CAMERA))
-                    .size(12.0)
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let ready = self.selected_camera().is_some() || self.record_camera;
-                ui.add_enabled(
-                    ready,
-                    egui::Checkbox::new(
-                        &mut self.record_camera,
-                        locale.text(key::DEVICE_RECORD_CAMERA),
-                    ),
-                );
-            });
-        });
+        let camera_ready = self.selected_camera().is_some();
+        let previewing = self.camera_preview.is_some();
+        let preview_label = if previewing {
+            locale.text(key::DEVICE_CLOSE_CAMERA)
+        } else {
+            locale.text(key::DEVICE_OPEN_CAMERA)
+        };
+        let preview_clicked = ui
+            .horizontal(|ui| {
+                ui.label(RichText::new(locale.text(key::DEVICE_CAMERA)).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled(
+                        camera_ready || self.record_camera,
+                        egui::Checkbox::new(
+                            &mut self.record_camera,
+                            locale.text(key::DEVICE_RECORD_CAMERA),
+                        ),
+                    );
+                    ui.add_enabled(previewing || camera_ready, egui::Button::new(preview_label))
+                        .clicked()
+                })
+                .inner
+            })
+            .inner;
         let mut choice = self.camera.clone();
         let device_label = self
             .camera
@@ -341,7 +345,7 @@ impl DeviceSettings {
                 camera.name.as_str()
             });
         ui.horizontal(|ui| {
-            let label = ui.label(locale.text(key::DEVICE_INPUT));
+            let label = device_field_label(ui, locale.text(key::DEVICE_INPUT));
             egui::ComboBox::from_id_salt("recording-camera")
                 .width(ui.available_width().max(1.0))
                 .truncate()
@@ -374,7 +378,7 @@ impl DeviceSettings {
             )
         };
         ui.horizontal(|ui| {
-            let label = ui.label(locale.text(key::DEVICE_QUALITY));
+            let label = device_field_label(ui, locale.text(key::DEVICE_QUALITY));
             egui::ComboBox::from_id_salt("recording-camera-mode")
                 .width(ui.available_width().max(1.0))
                 .truncate()
@@ -397,20 +401,8 @@ impl DeviceSettings {
             }
         }
 
-        let previewing = self.camera_preview.is_some();
-        let preview_label = if previewing {
-            locale.text(key::DEVICE_CLOSE_CAMERA)
-        } else {
-            locale.text(key::DEVICE_OPEN_CAMERA)
-        };
-        if ui
-            .add_enabled(
-                previewing || self.selected_camera().is_some(),
-                egui::Button::new(preview_label),
-            )
-            .clicked()
-        {
-            if previewing {
+        if preview_clicked {
+            if self.camera_preview.is_some() {
                 self.stop_camera_preview();
             } else {
                 self.start_camera_preview(ui.ctx());
@@ -507,6 +499,25 @@ fn take_ready<T>(pending: &mut Option<Receiver<T>>) -> Option<std::result::Resul
     };
     *pending = None;
     Some(result)
+}
+
+fn device_section(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    let colors = ui_theme::palette(ui.ctx());
+    egui::Frame::new()
+        .stroke(egui::Stroke::new(1.0, colors.border))
+        .corner_radius(9)
+        .inner_margin(egui::Margin::symmetric(9, 7))
+        .show(ui, contents);
+}
+
+fn device_field_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let colors = ui_theme::palette(ui.ctx());
+    let size = vec2(72.0, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(size.x);
+        ui.add(egui::Label::new(RichText::new(text).size(12.0).color(colors.muted)).truncate())
+    })
+    .inner
 }
 
 fn preferred_mode(modes: &[CameraMode]) -> Option<&CameraMode> {

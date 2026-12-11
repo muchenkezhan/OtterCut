@@ -130,12 +130,9 @@ pub(super) fn export_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
     ui.add_enabled_ui(enabled, |ui| {
         let colors = upper_palette(ui.ctx());
         let (bounds, response) = ui.allocate_exact_size(vec2(68.0, 28.0), Sense::click());
-        let label = Locale::from_context(ui.ctx())
-            .format(key::EXPORT, &[])
-            .to_string()
-            + " MP4";
+        let label = Locale::from_context(ui.ctx()).text(key::EXPORT);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label.as_str())
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
         });
         let (fill, ink) = if !response.enabled() {
             (colors.control, colors.muted)
@@ -154,7 +151,7 @@ pub(super) fn export_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
         painter.text(
             pos2(x + 12.0, bounds.center().y),
             Align2::LEFT_CENTER,
-            Locale::from_context(ui.ctx()).text(key::EXPORT),
+            label,
             FontId::proportional(12.0),
             ink,
         );
@@ -162,8 +159,8 @@ pub(super) fn export_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response 
             paint_icon_focus(painter, pos2(bounds.center().x, bounds.bottom() - 3.0), ink);
         }
         response
-            .on_hover_text(&label)
-            .on_disabled_hover_text(&label)
+            .on_hover_text(label)
+            .on_disabled_hover_text(label)
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     })
     .inner
@@ -826,7 +823,7 @@ mod tests {
         for label in [
             "文件",
             "工作区",
-            "导出 MP4",
+            "导出",
             #[cfg(windows)]
             "最小化",
             #[cfg(windows)]

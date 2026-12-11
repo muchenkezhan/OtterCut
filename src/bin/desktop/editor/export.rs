@@ -95,8 +95,68 @@ impl ExportQuality {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExportFormat {
+    Mp4,
+    Mov,
+    Mkv,
+    Webm,
+    Gif,
+    Mp3,
+    Wav,
+}
+
+impl ExportFormat {
+    pub(super) const ALL: [Self; 7] = [
+        Self::Mp4, Self::Mov, Self::Mkv, Self::Webm, Self::Gif, Self::Mp3, Self::Wav,
+    ];
+
+    pub(super) fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
+            Self::Mkv => "mkv",
+            Self::Webm => "webm",
+            Self::Gif => "gif",
+            Self::Mp3 => "mp3",
+            Self::Wav => "wav",
+        }
+    }
+
+    pub(super) fn audio_only(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Wav)
+    }
+
+    pub(super) fn uses_h264(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Mov | Self::Mkv)
+    }
+
+    fn default_fps(self) -> u32 {
+        if self == Self::Gif { 15 } else { 30 }
+    }
+
+    fn segment_extension(self) -> &'static str {
+        match self {
+            Self::Mp4 | Self::Mov | Self::Mkv => "mov",
+            Self::Gif | Self::Webm => "mkv",
+            Self::Mp3 | Self::Wav => "wav",
+        }
+    }
+
+    fn audio_encoder(self) -> Option<&'static str> {
+        match self {
+            Self::Mp4 | Self::Mov | Self::Mkv => Some("aac"),
+            Self::Webm => Some("libopus"),
+            Self::Mp3 => Some("libmp3lame"),
+            Self::Wav => Some("pcm_s16le"),
+            Self::Gif => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct ExportSettings {
+    pub format: ExportFormat,
     pub title: String,
     pub output: PathBuf,
     pub output_text: String,
@@ -112,18 +172,32 @@ pub(super) struct ExportSettings {
 impl ExportSettings {
     pub(super) fn new(directory: &Path) -> Self {
         let title = format!("{}-剪辑", takeseam::PRODUCT_NAME);
-        let output = directory.join(format!("{title}.mp4"));
+        let format = ExportFormat::Mp4;
+        let output = directory.join(format!("{title}.{}", format.extension()));
         Self {
+            format,
             title,
             output_text: output.to_string_lossy().into_owned(),
             output,
-            fps: 30,
+            fps: format.default_fps(),
             quality: ExportQuality::Standard,
             resolution: ExportResolution::Canvas,
             audio: true,
             audio_bitrate: 192,
             include_background: true,
             include_subtitles: true,
+        }
+    }
+
+    pub(super) fn set_format(&mut self, format: ExportFormat) {
+        if self.format == format {
+            return;
+        }
+        self.format = format;
+        self.fps = format.default_fps();
+        let mut output = PathBuf::from(self.output_text.trim());
+        if output.set_extension(format.extension()) {
+            self.output_text = output.to_string_lossy().into_owned();
         }
     }
 
@@ -135,18 +209,24 @@ impl ExportSettings {
             output = directory.join(output);
         }
         if output.extension().is_none() {
-            output.set_extension("mp4");
+            output.set_extension(self.format.extension());
         }
-        ensure!(
-            output
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4")),
-            "当前格式仅支持 .mp4"
-        );
+        validate_output_extension(&output, self.format)?;
         self.output = output;
         self.output_text = self.output.to_string_lossy().into_owned();
         Ok(())
     }
+}
+
+fn validate_output_extension(output: &Path, format: ExportFormat) -> Result<()> {
+    ensure!(
+        output
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case(format.extension())),
+        "导出文件扩展名必须是 .{}",
+        format.extension(),
+    );
+    Ok(())
 }
 
 #[derive(Default)]
@@ -286,13 +366,7 @@ fn export_with_settings(
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32),
 ) -> Result<()> {
-    ensure!(
-        settings
-            .output
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4")),
-        "导出文件扩展名必须是 .mp4",
-    );
+    validate_output_extension(&settings.output, settings.format)?;
     ensure!(
         !settings.output.try_exists()?,
         "输出文件已存在，请换个文件名"
@@ -315,23 +389,46 @@ fn export_with_settings(
         .max()
         .filter(|length| *length > 0)
         .context("时间线为空")?;
+    let format = settings.format;
+    let audio_only = format.audio_only();
+    let audio_encoder = format.audio_encoder().filter(|_| audio_only || settings.audio);
+    let video_encoder = match format {
+        ExportFormat::Mp4 | ExportFormat::Mov | ExportFormat::Mkv => encoder(tools)?,
+        ExportFormat::Webm => "libvpx-vp9",
+        ExportFormat::Gif => "ffv1",
+        ExportFormat::Mp3 | ExportFormat::Wav => "",
+    };
+    if matches!(format, ExportFormat::Webm | ExportFormat::Mp3) {
+        let names = encoder_list(tools)?;
+        for name in [Some(video_encoder).filter(|_| !audio_only), audio_encoder]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(has_encoder(&names, name), "本机 FFmpeg 缺少 {name} 编码器");
+        }
+    }
     let media = probe_tracks(tools, tracks, cancel)?;
-    ensure!(canvas_format.is_valid(), "画幅尺寸无效");
+    if audio_only {
+        ensure!(media.values().any(|info| info.has_audio), "时间线没有可导出的音频");
+    }
+    ensure!(audio_only || canvas_format.is_valid(), "画幅尺寸无效");
     let canvas_dimensions = canvas_format
         .dimensions()
         .unwrap_or_else(|| canvas_size(tracks, &media));
     let (width, height) = settings.resolution.dimensions(canvas_dimensions);
-    if settings.include_background && backdrop.enabled() {
+    let include_background = !audio_only && settings.include_background;
+    if include_background && backdrop.enabled() {
         background::stage(backdrop, &stage_dir, (width, height))?;
     }
     let profile = Profile {
         width,
         height,
-        encoder: encoder(tools)?,
+        format,
+        encoder: video_encoder,
         fps: settings.fps,
         quality: settings.quality,
         crf: settings.quality.crf(),
-        audio: settings.audio,
+        audio: audio_encoder.is_some(),
     };
     let disabled_background = BackgroundSettings::default();
     let process = RenderContext {
@@ -339,7 +436,7 @@ fn export_with_settings(
         stage: &stage_dir,
         log: &log,
         cancel,
-        backdrop: if settings.include_background {
+        backdrop: if include_background {
             backdrop
         } else {
             &disabled_background
@@ -356,6 +453,7 @@ fn export_with_settings(
     );
     boundaries.sort_unstable();
     boundaries.dedup();
+    let segment_extension = format.segment_extension();
     let mut manifest_text = String::from("ffconcat version 1.0\n");
     let mut cursor_telemetry = HashMap::new();
     let mut cursor_zooms = HashMap::new();
@@ -365,82 +463,108 @@ fn export_with_settings(
         check_cancel(cancel)?;
         let [start, end] = [interval[0], interval[1]];
         let segment = Segment::at(tracks, &media, start, end);
-        let current_video = segment.video.map(|clip| clip.id);
-        if previous_video != current_video {
-            zoom_spring = ZoomSpring::default();
-            previous_video = current_video;
-        }
-        let cursor = segment
-            .video
-            .filter(|_| cursor_effect.enabled && start < cursor_effect.end_us && end > cursor_effect.start_us)
-            .and_then(|clip| {
-                let telemetry = cursor_telemetry
-                    .entry(clip.path.as_path())
-                    .or_insert_with(|| CursorTelemetry::for_video(&clip.path))
-                    .as_ref()
-                    .filter(|telemetry| !telemetry.samples.is_empty())?;
-                let zoom = cursor_zooms.entry(clip.id).or_insert_with(|| {
-                    let active = cursor_effect.start_us.saturating_sub(clip.start)
-                        ..cursor_effect.end_us.saturating_sub(clip.start).min(clip.duration());
-                    CursorZoom::new(
+        let filename = format!("part-{index:06}.{segment_extension}");
+        let result = if audio_only {
+            render_audio_segment(&process, &segment, &filename)
+        } else {
+            let current_video = segment.video.map(|clip| clip.id);
+            if previous_video != current_video {
+                zoom_spring = ZoomSpring::default();
+                previous_video = current_video;
+            }
+            let cursor = segment
+                .video
+                .filter(|_| cursor_effect.enabled && start < cursor_effect.end_us && end > cursor_effect.start_us)
+                .and_then(|clip| {
+                    let telemetry = cursor_telemetry
+                        .entry(clip.path.as_path())
+                        .or_insert_with(|| CursorTelemetry::for_video(&clip.path))
+                        .as_ref()
+                        .filter(|telemetry| !telemetry.samples.is_empty())?;
+                    let zoom = cursor_zooms.entry(clip.id).or_insert_with(|| {
+                        let active = cursor_effect.start_us.saturating_sub(clip.start)
+                            ..cursor_effect.end_us.saturating_sub(clip.start).min(clip.duration());
+                        CursorZoom::new(
+                            telemetry,
+                            &clip.deleted_cursor_clicks_us,
+                            clip.source_start..clip.source_end,
+                            clip.speed_milli,
+                            clip.reverse,
+                            active,
+                            cursor_effect,
+                        )
+                    });
+                    let size = (profile.width, profile.height);
+                    let viewport = cursor_viewport(size, size, media[clip.path.as_path()], process.backdrop);
+                    Some(CursorRender {
+                        clip,
                         telemetry,
-                        &clip.deleted_cursor_clicks_us,
-                        clip.source_start..clip.source_end,
-                        clip.speed_milli,
-                        clip.reverse,
-                        active,
-                        cursor_effect,
-                    )
+                        effect: cursor_effect,
+                        zoom,
+                        viewport,
+                        zoom_spring: &mut zoom_spring,
+                    })
                 });
-                let size = (profile.width, profile.height);
-                let viewport = cursor_viewport(size, size, media[clip.path.as_path()], process.backdrop);
-                Some(CursorRender {
-                    clip,
-                    telemetry,
-                    effect: cursor_effect,
-                    zoom,
-                    viewport,
-                    zoom_spring: &mut zoom_spring,
-                })
-            });
-        let filename = format!("part-{index:06}.mov");
-        render_segment(&process, &profile, &segment, &filename, cursor)
-            .with_context(|| format!("片段 {} 导出失败", index + 1))?;
+            render_segment(&process, &profile, &segment, &filename, cursor)
+        };
+        result.with_context(|| format!("片段 {} 导出失败", index + 1))?;
         let duration = seconds(end - start);
         let _ = write!(manifest_text, "file '{filename}'\nduration {duration}\n");
         progress((end as f64 / length as f64 * 0.93) as f32);
     }
     check_cancel(cancel)?;
-    let manifest = stage.path().join("segments.ffconcat");
+    let manifest = stage_dir.join("segments.ffconcat");
     fs::write(&manifest, manifest_text)?;
     let final_file = tempfile::Builder::new()
         .prefix(".takeseam-")
-        .suffix(".mp4")
+        .suffix(&format!(".{}", settings.format.extension()))
         .tempfile_in(parent)?
         .into_temp_path();
-    let mut final_command = command(tools);
-    final_command
-        .args([
-            "-f",
-            "concat",
-            "-safe",
-            "1",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-i",
-        ])
-        .arg(manifest)
-        .args(["-map", "0:v:0", "-c:v", "copy", "-movflags", "+faststart"]);
-    if settings.audio {
-        final_command.args([
-            "-map",
-            "0:a:0",
-            "-c:a",
-            "aac",
-            "-b:a",
-            &format!("{}k", settings.audio_bitrate),
-        ]);
-    } else {
+    let mut final_command = concat_command(tools, &manifest);
+    match format {
+        ExportFormat::Mp4 | ExportFormat::Mov | ExportFormat::Mkv | ExportFormat::Webm => {
+            final_command.args(["-map", "0:v:0", "-c:v", "copy"]);
+            if matches!(format, ExportFormat::Mp4 | ExportFormat::Mov) {
+                final_command.args(["-movflags", "+faststart"]);
+            }
+        }
+        ExportFormat::Mp3 | ExportFormat::Wav => {}
+        ExportFormat::Gif => {
+            let palette = stage_dir.join("palette.png");
+            let colors = match settings.quality {
+                ExportQuality::High => 256,
+                ExportQuality::Standard => 192,
+                ExportQuality::Small => 128,
+            };
+            // A separate palette pass avoids buffering the timeline in a split filter graph.
+            let mut palette_command = concat_command(tools, &manifest);
+            palette_command
+                .args(["-map", "0:v:0", "-an", "-vf"])
+                .arg(format!("palettegen=max_colors={colors}"))
+                .args(["-frames:v", "1", "-update", "1"])
+                .arg(&palette);
+            run(&mut palette_command, &log, cancel).context("无法生成 GIF 调色板")?;
+            progress(0.96);
+            final_command
+                .arg("-i")
+                .arg(&palette)
+                .args([
+                    "-filter_complex",
+                    "[0:v:0][1:v:0]paletteuse=diff_mode=rectangle[gif]",
+                    "-map",
+                    "[gif]",
+                    "-an",
+                    "-loop",
+                    "0",
+                ]);
+        }
+    }
+    if let Some(codec) = audio_encoder {
+        final_command.args(["-map", "0:a:0", "-c:a", codec]);
+        if format != ExportFormat::Wav {
+            final_command.args(["-b:a", &format!("{}k", settings.audio_bitrate)]);
+        }
+    } else if format != ExportFormat::Gif {
         final_command.arg("-an");
     }
     final_command.arg(final_file.as_os_str());
@@ -450,7 +574,7 @@ fn export_with_settings(
     final_file
         .persist_noclobber(&settings.output)
         .map_err(|error| error.error)
-        .context("无法保存导出视频")?;
+        .context("无法保存导出文件")?;
     progress(1.0);
     Ok(())
 }
@@ -553,6 +677,7 @@ impl<'a> Segment<'a> {
 struct Profile {
     width: u32,
     height: u32,
+    format: ExportFormat,
     encoder: &'static str,
     fps: u32,
     quality: ExportQuality,
@@ -676,6 +801,23 @@ fn render_segment(
     run(&mut ffmpeg, process.log, process.cancel)
 }
 
+fn render_audio_segment(
+    process: &RenderContext<'_>,
+    segment: &Segment<'_>,
+    filename: &str,
+) -> Result<()> {
+    let mut ffmpeg = command(process.tools);
+    let duration = seconds(segment.end - segment.start);
+    let audio_map = audio_mix(&mut ffmpeg, segment, &duration, false, None)?;
+    ffmpeg
+        .args(["-t", &duration, "-map", audio_map, "-vn"])
+        .args(PCM_AUDIO_ARGS)
+        .arg(process.stage.join(filename));
+    run(&mut ffmpeg, process.log, process.cancel)
+}
+
+const PCM_AUDIO_ARGS: [&str; 6] = ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"];
+
 fn configure_segment_output(
     ffmpeg: &mut Command,
     profile: &Profile,
@@ -685,14 +827,32 @@ fn configure_segment_output(
 ) -> Result<()> {
     let audio_map = profile
         .audio
-        .then(|| audio_mix(ffmpeg, segment, duration, cursor_video))
+        .then(|| audio_mix(ffmpeg, segment, duration, true, cursor_video))
         .transpose()?;
     ffmpeg.args(["-t", duration, "-map", "0:V:0"]);
     if let Some(audio_map) = audio_map {
         ffmpeg.args(["-map", audio_map]);
     }
     ffmpeg.args(["-c:v", profile.encoder]);
-    if profile.encoder == "libx264" {
+    if profile.format == ExportFormat::Gif {
+        // Keep the color format stable across cuts so paletteuse retains its palette input.
+        ffmpeg.args([
+            "-pix_fmt", "bgr0", "-colorspace", "rgb", "-color_range", "pc",
+            "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-an",
+        ]);
+        return Ok(());
+    }
+    if profile.format == ExportFormat::Webm {
+        let crf = match profile.quality {
+            ExportQuality::High => "22",
+            ExportQuality::Standard => "29",
+            ExportQuality::Small => "36",
+        };
+        ffmpeg.args([
+            "-crf", crf, "-b:v", "0", "-deadline", "good", "-cpu-used", "4",
+            "-lag-in-frames", "0",
+        ]);
+    } else if profile.encoder == "libx264" {
         ffmpeg.args([
             "-preset",
             profile.quality.preset(),
@@ -702,13 +862,15 @@ fn configure_segment_output(
     } else {
         ffmpeg.args(["-b:v", profile.quality.bitrate()]);
     }
-    ffmpeg.args(["-pix_fmt", "yuv420p", "-bf", "0"]);
+    ffmpeg.args(["-pix_fmt", "yuv420p"]);
+    if profile.format.uses_h264() {
+        ffmpeg.args(["-bf", "0", "-video_track_timescale", "90000"]);
+    }
     if profile.audio {
-        ffmpeg.args(["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]);
+        ffmpeg.args(PCM_AUDIO_ARGS);
     } else {
         ffmpeg.arg("-an");
     }
-    ffmpeg.args(["-video_track_timescale", "90000"]);
     Ok(())
 }
 
@@ -878,6 +1040,7 @@ fn audio_mix(
     command: &mut Command,
     segment: &Segment<'_>,
     duration: &str,
+    has_video_input: bool,
     cursor_video: Option<&Clip>,
 ) -> Result<&'static str> {
     if segment.audio.is_empty() {
@@ -887,13 +1050,16 @@ fn audio_mix(
             "-i",
             "anullsrc=channel_layout=stereo:sample_rate=48000",
         ]);
-        return Ok("1:a:0");
+        return Ok(if has_video_input { "1:a:0" } else { "0:a:0" });
     }
     let mut graph = String::new();
-    let mut input = 1;
+    let mut input = usize::from(has_video_input);
     let count = segment.audio.len();
     for (index, clip) in segment.audio.iter().enumerate() {
-        let stream = if cursor_video.is_none() && segment.video.is_some_and(|video| video.id == clip.id) {
+        let stream = if has_video_input
+            && cursor_video.is_none()
+            && segment.video.is_some_and(|video| video.id == clip.id)
+        {
             0
         } else {
             if cursor_video.is_some_and(|video| video.id == clip.id) {
@@ -938,12 +1104,21 @@ fn audio_mix(
     Ok("[mix]")
 }
 
-fn encoder(tools: &MediaTools) -> Result<&'static str> {
+fn encoder_list(tools: &MediaTools) -> Result<String> {
     let result = hidden_command(&tools.ffmpeg)
         .args(["-hide_banner", "-encoders"])
         .output()
-        .context("无法读取 MP4 编码器")?;
-    let names = String::from_utf8_lossy(&result.stdout);
+        .context("无法读取 FFmpeg 编码器列表")?;
+    ensure!(result.status.success(), "FFmpeg 无法列出编码器");
+    Ok(String::from_utf8_lossy(&result.stdout).into_owned())
+}
+
+fn has_encoder(names: &str, name: &str) -> bool {
+    names.lines().any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+fn encoder(tools: &MediaTools) -> Result<&'static str> {
+    let names = encoder_list(tools)?;
     for name in [
         "libx264",
         #[cfg(windows)]
@@ -951,14 +1126,19 @@ fn encoder(tools: &MediaTools) -> Result<&'static str> {
         #[cfg(target_os = "macos")]
         "h264_videotoolbox",
     ] {
-        if names
-            .lines()
-            .any(|line| line.split_whitespace().nth(1) == Some(name))
-        {
+        if has_encoder(&names, name) {
             return Ok(name);
         }
     }
     bail!("本机 FFmpeg 缺少 H.264 编码器")
+}
+
+fn concat_command(tools: &MediaTools, manifest: &Path) -> Command {
+    let mut ffmpeg = command(tools);
+    ffmpeg
+        .args(["-f", "concat", "-safe", "1", "-protocol_whitelist", "file,pipe", "-i"])
+        .arg(manifest);
+    ffmpeg
 }
 
 fn command(tools: &MediaTools) -> Command {
@@ -1039,6 +1219,73 @@ mod tests {
         let mut settings = ExportSettings::new(directory.path());
         settings.output_text = "final.webm".into();
         assert!(settings.resolve_output(directory.path()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires local FFmpeg with libvpx, libopus and libmp3lame, and FFprobe"]
+    fn export_formats_produce_the_expected_audio_and_video_streams() {
+        let tools = MediaTools::discover().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.mp4");
+        let log = directory.path().join("test.log");
+        let cancel = AtomicBool::new(false);
+        run(
+            command(&tools)
+                .args([
+                    "-f", "lavfi", "-i", "color=c=blue:s=160x90:r=30",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                    "-t", "0.4", "-c:v", encoder(&tools).unwrap(), "-c:a", "aac",
+                ])
+                .arg(&source),
+            &log,
+            &cancel,
+        )
+        .unwrap();
+        let mut timeline = Timeline::default();
+        timeline.append(source.clone(), 400_000).unwrap();
+        timeline.insert_media(source, 400_000, 600_000).unwrap();
+
+        let mut settings = ExportSettings::new(directory.path());
+        for (format, video_codec, audio_codec) in [
+            (ExportFormat::Mp4, Some("h264"), Some("aac")),
+            (ExportFormat::Mov, Some("h264"), Some("aac")),
+            (ExportFormat::Mkv, Some("h264"), Some("aac")),
+            (ExportFormat::Webm, Some("vp9"), Some("opus")),
+            (ExportFormat::Gif, Some("gif"), None),
+            (ExportFormat::Mp3, None, Some("mp3")),
+            (ExportFormat::Wav, None, Some("pcm_s16le")),
+        ] {
+            settings.set_format(format);
+            settings.resolve_output(directory.path()).unwrap();
+            settings.audio = !format.audio_only();
+            export_with_settings(
+                &tools,
+                timeline.tracks(),
+                &settings,
+                CanvasFormat::Original,
+                &BackgroundSettings::default(),
+                &CursorEffect::default_for(1_000_000),
+                &cancel,
+                |_| {},
+            )
+            .unwrap_or_else(|error| panic!("{format:?}: {error:#}"));
+
+            let output = hidden_command(&tools.ffprobe)
+                .args(["-v", "error", "-show_entries", "stream=codec_name,codec_type:format=duration", "-of", "json"])
+                .arg(&settings.output)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let streams = report["streams"].as_array().unwrap();
+            for (kind, expected) in [("video", video_codec), ("audio", audio_codec)] {
+                let codec = streams.iter().find(|stream| stream["codec_type"] == kind)
+                    .and_then(|stream| stream["codec_name"].as_str());
+                assert_eq!(codec, expected, "{format:?} {kind}");
+            }
+            let duration = report["format"]["duration"].as_str().unwrap().parse::<f64>().unwrap();
+            assert!((0.95..=1.11).contains(&duration), "{format:?}: {duration}");
+        }
     }
 
     #[test]

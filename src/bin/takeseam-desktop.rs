@@ -85,6 +85,10 @@ mod monitor_work_area;
 #[path = "desktop/popup_placement.rs"]
 mod popup_placement;
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[path = "desktop/recording_directory.rs"]
+mod recording_directory;
+
 #[cfg(windows)]
 #[path = "desktop/source_preview.rs"]
 mod source_preview;
@@ -130,7 +134,7 @@ mod desktop {
     use super::{APP_LOGO, load_logo, open};
 
     const FRAME_INTERVAL: Duration = Duration::from_millis(50);
-    const TOOLBAR_WIDTH: f32 = 396.0;
+    const TOOLBAR_WIDTH: f32 = 432.0;
     const TOOLBAR_HEIGHT: f32 = 58.0;
     const WINDOW_MARGIN: f32 = 5.0;
     const PANEL_GAP: f32 = 7.0;
@@ -272,6 +276,7 @@ mod desktop {
         ToggleClickFollow,
         Record,
         ToggleEditor,
+        OpenRecordingFolder,
         Close,
     }
 
@@ -330,9 +335,12 @@ mod desktop {
                 Ok(tray) => (Some(tray), None),
                 Err(error) => (None, Some(format!("无法初始化托盘图标（{error:#}）"))),
             };
-            let directory = std::env::var_os("USERPROFILE")
-                .map(|home| PathBuf::from(home).join("Videos"))
-                .filter(|path| path.is_dir())
+            let directory = crate::recording_directory::saved()
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE")
+                        .map(|home| PathBuf::from(home).join("Videos"))
+                        .filter(|path| path.is_dir())
+                })
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(std::env::temp_dir);
             let mut app = Self {
@@ -617,7 +625,7 @@ mod desktop {
                     ),
                 };
             let mut command = None;
-            let mut buttons = Vec::with_capacity(7);
+            let mut buttons = Vec::with_capacity(8);
             let mut toolbar_button = |ui: &mut egui::Ui, icon, label, selected| {
                 let response = icon_button(ui, icon, label, selected);
                 buttons.push(response.rect);
@@ -704,6 +712,16 @@ mod desktop {
                         }
                         if toolbar_button(
                             ui,
+                            Icon::Shared(SharedIcon::FolderOpen),
+                            locale.text(key::SOURCE_OPEN_FOLDER),
+                            None,
+                        )
+                        .clicked()
+                        {
+                            command = Some(ToolbarCommand::OpenRecordingFolder);
+                        }
+                        if toolbar_button(
+                            ui,
                             Icon::Settings,
                             locale.text(key::SETTINGS),
                             Some(self.panel == Some(PopupPage::Devices)),
@@ -756,6 +774,12 @@ mod desktop {
                     }
                 }
                 Some(ToolbarCommand::ToggleEditor) => self.open_editor(ctx, true),
+                Some(ToolbarCommand::OpenRecordingFolder) => {
+                    if let Err(error) = open(&self.directory) {
+                        self.message = format!("{error:#}");
+                        self.set_panel(ctx, Some(PopupPage::Sources));
+                    }
+                }
                 Some(ToolbarCommand::Close) => self.close_toolbar(ctx),
                 None => {}
             }
@@ -879,6 +903,7 @@ mod desktop {
         }
 
         fn sources_panel(&mut self, ui: &mut egui::Ui) {
+            let colors = ui_theme::palette(ui.ctx());
             let locale = Locale::from_context(ui.ctx());
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -949,23 +974,29 @@ mod desktop {
                 let remaining =
                     ui.available_width() - 2.0 * (PANEL_BUTTON_WIDTH + ui.spacing().item_spacing.x);
                 panel_value(ui, remaining, &path, &path);
-                if panel_icon_button(ui, Icon::Shared(SharedIcon::FolderOpen), "打开保存目录")
-                    .clicked()
+                if panel_icon_button(
+                    ui,
+                    Icon::Shared(SharedIcon::FolderOpen),
+                    locale.text(key::SOURCE_OPEN_FOLDER),
+                )
+                .clicked()
                     && let Err(error) = open(&self.directory)
                 {
                     self.message = format!("{error:#}");
                 }
                 let change = ui.add_enabled_ui(self.task.is_none(), |ui| {
-                    panel_icon_button(ui, Icon::Shared(SharedIcon::More), "更改目录")
+                    panel_icon_button(
+                        ui,
+                        Icon::Shared(SharedIcon::More),
+                        locale.text(key::SOURCE_CHANGE_FOLDER),
+                    )
                 });
-                if change.inner.clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .set_title("选择录像保存目录")
-                        .set_directory(&self.directory)
-                        .pick_folder()
-                {
-                    self.directory = path;
-                    self.message.clear();
+                if change.inner.clicked() {
+                    match crate::recording_directory::choose(&mut self.directory, locale) {
+                        Ok(true) => self.message.clear(),
+                        Ok(false) => {}
+                        Err(error) => self.message = format!("{error:#}"),
+                    }
                 }
             });
 
@@ -1134,7 +1165,7 @@ mod desktop {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(locale.text(key::SETTINGS))
+                    RichText::new(locale.text(key::APPEARANCE))
                         .size(12.0)
                         .strong(),
                 );
@@ -1205,6 +1236,14 @@ mod desktop {
                             PopupPage::Devices => {
                                 self.devices
                                     .show(ui, &mut self.microphone, self.task.is_some());
+                                ui.separator();
+                                if let Err(error) = crate::recording_directory::settings(
+                                    ui,
+                                    &mut self.directory,
+                                    self.task.is_none(),
+                                ) {
+                                    self.message = format!("{error:#}");
+                                }
                                 self.appearance_settings(ui);
                                 if !self.message.is_empty() {
                                     ui.colored_label(colors.danger, shorten(&self.message, 155));

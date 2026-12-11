@@ -6,7 +6,7 @@ use takeseam::editor_timeline::TrackKind;
 fn creating_projects_starts_blank_and_saves_each_project_locally() {
     let ctx = egui::Context::default();
     let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("previous.mp4");
+    let source = directory.path().join(format!("{PRODUCT_NAME}-001.mp4"));
     std::fs::write(&source, b"old source").unwrap();
     let logo = ctx.load_texture(
         "project-lifecycle-logo",
@@ -14,6 +14,7 @@ fn creating_projects_starts_blank_and_saves_each_project_locally() {
         egui::TextureOptions::NEAREST,
     );
     let mut workspace = Workspace::new(&ctx, logo, directory.path().to_owned());
+    assert!(workspace.library.paths.is_empty());
     workspace.timeline = Timeline::default();
     let previous_clip = workspace
         .timeline
@@ -50,7 +51,8 @@ fn creating_projects_starts_blank_and_saves_each_project_locally() {
     assert!(workspace.timeline.is_empty());
     assert_eq!(workspace.selected_clip, None);
     assert_eq!(workspace.library.selected_path(), None);
-    assert!(workspace.library.paths.contains(&source));
+    assert!(workspace.library.paths.is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), b"old source");
     assert_eq!(workspace.position, 0);
     assert_eq!(workspace.duration(), 0);
     assert!(workspace.markers.is_empty());
@@ -65,7 +67,7 @@ fn creating_projects_starts_blank_and_saves_each_project_locally() {
     );
 
     workspace.timeline = Timeline::default();
-    workspace.timeline.append(source, 3_000_000).unwrap();
+    workspace.timeline.append(source.clone(), 3_000_000).unwrap();
     workspace.new_project(&ctx);
     let second_project = workspace.project.as_ref().unwrap();
 
@@ -73,6 +75,28 @@ fn creating_projects_starts_blank_and_saves_each_project_locally() {
     assert!(first_project.is_file());
     assert!(second_project.is_file());
     assert!(workspace.timeline.is_empty());
+    assert!(workspace.library.paths.is_empty());
+
+    let existing_project = directory.path().join("existing.takeproj");
+    let mut timeline = Timeline::default();
+    timeline.append(source.clone(), 3_000_000).unwrap();
+    project::save(
+        &existing_project,
+        &timeline,
+        0,
+        CanvasFormat::Original,
+        &BackgroundSettings::default(),
+    )
+    .unwrap();
+    workspace.library.insert(directory.path().join("other.mp4"), true);
+    workspace.open_project_path(&ctx, existing_project);
+    assert_eq!(workspace.library.paths, [source]);
+    assert_eq!(workspace.timeline.duration(), 3_000_000);
+
+    workspace.open_project_path(&ctx, first_project);
+    assert!(workspace.timeline.is_empty());
+    assert!(workspace.library.paths.is_empty());
+    assert_eq!(workspace.library.selected_path(), None);
 }
 
 #[test]

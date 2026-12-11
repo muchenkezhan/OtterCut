@@ -173,11 +173,15 @@ pub mod key {
     pub const SOURCE_SELECTED_DISPLAY: MessageKey = MessageKey("source.selected_display");
     pub const SOURCE_SELECTED_WINDOW: MessageKey = MessageKey("source.selected_window");
     pub const SOURCE_SAVE_TO: MessageKey = MessageKey("source.save_to");
+    pub const SOURCE_RECORDING_PATH: MessageKey = MessageKey("source.recording_path");
+    pub const SOURCE_OPEN_FOLDER_SHORT: MessageKey = MessageKey("source.open_folder_short");
+    pub const SOURCE_OPEN_FOLDER: MessageKey = MessageKey("source.open_folder");
     pub const SOURCE_CHANGE_FOLDER: MessageKey = MessageKey("source.change_folder");
     pub const DEVICE_TITLE: MessageKey = MessageKey("device.title");
     pub const DEVICE_REFRESH: MessageKey = MessageKey("device.refresh");
     pub const DEVICE_LOCKED: MessageKey = MessageKey("device.locked");
     pub const DEVICE_READING: MessageKey = MessageKey("device.reading");
+    pub const APPEARANCE: MessageKey = MessageKey("common.appearance");
     pub const LANGUAGE: MessageKey = MessageKey("common.language");
     pub const LANGUAGE_ZH: MessageKey = MessageKey("common.language_zh");
     pub const LANGUAGE_EN: MessageKey = MessageKey("common.language_en");
@@ -208,6 +212,13 @@ pub mod key {
     pub const EXPORT_TITLE: MessageKey = MessageKey("export.title");
     pub const EXPORT_FORMAT: MessageKey = MessageKey("export.format");
     pub const EXPORT_MP4: MessageKey = MessageKey("export.mp4");
+    pub const EXPORT_MOV: MessageKey = MessageKey("export.mov");
+    pub const EXPORT_MKV: MessageKey = MessageKey("export.mkv");
+    pub const EXPORT_WEBM: MessageKey = MessageKey("export.webm");
+    pub const EXPORT_MP3: MessageKey = MessageKey("export.mp3");
+    pub const EXPORT_WAV: MessageKey = MessageKey("export.wav");
+    pub const EXPORT_GIF: MessageKey = MessageKey("export.gif");
+    pub const EXPORT_GIF_SILENT: MessageKey = MessageKey("export.gif_silent");
     pub const EXPORT_QUALITY: MessageKey = MessageKey("export.quality");
     pub const EXPORT_QUALITY_HIGH: MessageKey = MessageKey("export.quality_high");
     pub const EXPORT_QUALITY_STANDARD: MessageKey = MessageKey("export.quality_standard");
@@ -223,6 +234,7 @@ pub mod key {
     pub const EXPORT_ENCODER: MessageKey = MessageKey("export.encoder");
     pub const EXPORT_AUTO: MessageKey = MessageKey("export.auto");
     pub const EXPORT_ESTIMATE: MessageKey = MessageKey("export.estimate");
+    pub const EXPORT_DURATION: MessageKey = MessageKey("export.duration");
     pub const EXPORT_PREVIEW: MessageKey = MessageKey("export.preview");
     pub const EXPORT_RESOLUTION: MessageKey = MessageKey("export.resolution");
     pub const EXPORT_RESOLUTION_CANVAS: MessageKey = MessageKey("export.resolution_canvas");
@@ -344,11 +356,15 @@ pub mod key {
         SOURCE_SELECTED_DISPLAY,
         SOURCE_SELECTED_WINDOW,
         SOURCE_SAVE_TO,
+        SOURCE_RECORDING_PATH,
+        SOURCE_OPEN_FOLDER_SHORT,
+        SOURCE_OPEN_FOLDER,
         SOURCE_CHANGE_FOLDER,
         DEVICE_TITLE,
         DEVICE_REFRESH,
         DEVICE_LOCKED,
         DEVICE_READING,
+        APPEARANCE,
         LANGUAGE,
         LANGUAGE_ZH,
         LANGUAGE_EN,
@@ -379,6 +395,13 @@ pub mod key {
         EXPORT_TITLE,
         EXPORT_FORMAT,
         EXPORT_MP4,
+        EXPORT_MOV,
+        EXPORT_MKV,
+        EXPORT_WEBM,
+        EXPORT_MP3,
+        EXPORT_WAV,
+        EXPORT_GIF,
+        EXPORT_GIF_SILENT,
         EXPORT_QUALITY,
         EXPORT_QUALITY_HIGH,
         EXPORT_QUALITY_STANDARD,
@@ -394,6 +417,7 @@ pub mod key {
         EXPORT_ENCODER,
         EXPORT_AUTO,
         EXPORT_ESTIMATE,
+        EXPORT_DURATION,
         EXPORT_PREVIEW,
         EXPORT_RESOLUTION,
         EXPORT_RESOLUTION_CANVAS,
@@ -627,11 +651,15 @@ fn message_zh(key: MessageKey) -> &'static str {
         "source.selected_display" => "已选择屏幕",
         "source.selected_window" => "已选择窗口",
         "source.save_to" => "保存至",
+        "source.recording_path" => "录像保存路径",
+        "source.open_folder_short" => "打开",
+        "source.open_folder" => "打开录制目录",
         "source.change_folder" => "更改…",
         "device.title" => "设备设置",
         "device.refresh" => "刷新设备",
         "device.locked" => "录制中 · 设备已锁定",
         "device.reading" => "正在读取设备…",
+        "common.appearance" => "外观",
         "common.language" => "语言",
         "common.language_zh" => "简体中文",
         "common.language_en" => "English",
@@ -662,6 +690,13 @@ fn message_zh(key: MessageKey) -> &'static str {
         "export.title" => "标题",
         "export.format" => "格式",
         "export.mp4" => "MP4 视频",
+        "export.mov" => "MOV 视频",
+        "export.mkv" => "MKV 视频",
+        "export.webm" => "WebM 视频",
+        "export.mp3" => "MP3 音频",
+        "export.wav" => "WAV 音频",
+        "export.gif" => "GIF 动图",
+        "export.gif_silent" => "GIF 为无声动图",
         "export.quality" => "视频质量",
         "export.quality_high" => "高质量",
         "export.quality_standard" => "标准",
@@ -677,6 +712,7 @@ fn message_zh(key: MessageKey) -> &'static str {
         "export.encoder" => "视频编码",
         "export.auto" => "自动 · H.264",
         "export.estimate" => "时长 {duration} · 预计大小 {size}",
+        "export.duration" => "时长 {duration}",
         "export.preview" => "成片预览",
         "export.resolution" => "分辨率",
         "export.resolution_canvas" => "项目画幅",
@@ -804,11 +840,15 @@ fn message_en(key: MessageKey) -> &'static str {
         "source.selected_display" => "Display selected",
         "source.selected_window" => "Window selected",
         "source.save_to" => "Save to",
+        "source.recording_path" => "Recording folder",
+        "source.open_folder_short" => "Open",
+        "source.open_folder" => "Open recording folder",
         "source.change_folder" => "Change…",
         "device.title" => "Device settings",
         "device.refresh" => "Refresh devices",
         "device.locked" => "Recording · devices locked",
         "device.reading" => "Reading devices…",
+        "common.appearance" => "Appearance",
         "common.language" => "Language",
         "common.language_zh" => "简体中文",
         "common.language_en" => "English",
@@ -839,6 +879,13 @@ fn message_en(key: MessageKey) -> &'static str {
         "export.title" => "Title",
         "export.format" => "Format",
         "export.mp4" => "MP4 video",
+        "export.mov" => "MOV video",
+        "export.mkv" => "MKV video",
+        "export.webm" => "WebM video",
+        "export.mp3" => "MP3 audio",
+        "export.wav" => "WAV audio",
+        "export.gif" => "Animated GIF",
+        "export.gif_silent" => "GIF exports without audio",
         "export.quality" => "Video quality",
         "export.quality_high" => "High quality",
         "export.quality_standard" => "Standard",
@@ -854,6 +901,7 @@ fn message_en(key: MessageKey) -> &'static str {
         "export.encoder" => "Video encoder",
         "export.auto" => "Automatic · H.264",
         "export.estimate" => "Duration {duration} · Estimated size {size}",
+        "export.duration" => "Duration {duration}",
         "export.preview" => "Export preview",
         "export.resolution" => "Resolution",
         "export.resolution_canvas" => "Project canvas",
